@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { Writable } from "node:stream";
+import { spawn } from "node:child_process";
 import { OPTIONS_END, OPTIONS_START } from "./coach.ts";
 import { loadConfig, logRequest, saveConfig, suggestedFolders, type Config, type ProviderId } from "./config.ts";
 import { ClaudeProvider } from "./providers/claude.ts";
@@ -256,7 +257,9 @@ const spinner = {
     spinnerShown = true;
   },
 };
-rl.on("close", () => { if (!working) process.exit(0); });
+/** Al reabrir KiaShell después de actualizar, cerrar la entrada no tiene que terminar el programa. */
+let relaunching = false;
+rl.on("close", () => { if (!working && !relaunching) process.exit(0); });
 
 /** Pregunta algo; si se frena con Ctrl+C mientras espera, devuelve "". */
 function ask(q: string): Promise<string> {
@@ -539,6 +542,52 @@ async function chooseFolder(): Promise<void> {
   line(green(`  ✔ Ahora trabajo en ${ws.root} (charla nueva).\n`));
 }
 
+/**
+ * Hay una versión nueva: para seguir hay que actualizar (o salir). Si la actualización falla,
+ * se sigue con la versión actual, para que nadie quede sin poder usar KiaShell.
+ */
+async function requireUpdate(latest: string): Promise<void> {
+  line(yellow(`  ✨ Hay una versión nueva de KiaShell: ${latest} (tenés la ${currentVersion()}).`));
+  if (!tty) {
+    line(`     Escribí ${cyan("/actualizar")} para instalarla.\n`);
+    return;
+  }
+  line("     Para seguir, primero hay que actualizar. Tarda unos segundos.\n");
+  const choice = await choose([
+    { label: "Actualizar ahora", hint: "(después se vuelve a abrir solo)" },
+    { label: "Salir" },
+  ]);
+  if (!choice || choice.index === 1) {
+    line(dim("\n  Cuando quieras actualizar, volvé a abrir KiaShell. ¡Hasta luego! 👋"));
+    process.exit(0);
+  }
+  line(`\n  Instalando la versión ${latest}…\n`);
+  working = true; // lo que se teclee mientras instala no cuenta
+  const ok = await runUpdate(() => line(yellow("\n  No salió en el primer intento (a veces npm tarda unos minutos en tener la versión nueva). Pruebo de nuevo en 15 segundos…\n")));
+  working = false;
+  if (ok) {
+    line(green(`\n  ✔ Listo, ya tenés la ${latest}. Abriendo KiaShell de nuevo…\n`));
+    await relaunch();
+  }
+  line(red("\n  No se pudo actualizar. Por ahora seguís con la versión de antes."));
+  line(dim("  Probá de nuevo con /actualizar, o en otra terminal:  npm install -g kiashell@latest\n"));
+}
+
+/** Reabre KiaShell (ya actualizado) en esta misma ventana y termina cuando la nueva termina. */
+function relaunch(): Promise<never> {
+  relaunching = true;
+  rl.close();
+  process.stdin.pause();
+  const child = spawn(process.execPath, [process.argv[1], ...process.argv.slice(2)], { stdio: "inherit" });
+  child.on("exit", (code) => process.exit(code ?? 0));
+  child.on("error", () => {
+    line(red("  No pude volver a abrirlo solo: escribí  kiashell  para seguir."));
+    process.exit(0);
+  });
+  // Esperamos a la nueva versión; este proceso ya no hace nada más.
+  return new Promise<never>(() => {});
+}
+
 /** /actualizar: instala la última versión. Devuelve true si hay que cerrar KiaShell. */
 async function updateCommand(): Promise<boolean> {
   line();
@@ -547,9 +596,12 @@ async function updateCommand(): Promise<boolean> {
     return false;
   }
   line(`  Tenés la versión ${currentVersion()}. Busco e instalo la última…\n`);
-  if (await runUpdate(() => line(yellow("\n  No salió en el primer intento (a veces npm tarda unos minutos en tener la versión nueva). Pruebo de nuevo en 15 segundos…\n")))) {
-    line(green("\n  ✔ Listo. Cerrá KiaShell y volvé a abrirlo escribiendo  kiashell  para usar la versión nueva.\n"));
-    return true;
+  working = true; // lo que se teclee mientras instala no cuenta
+  const ok = await runUpdate(() => line(yellow("\n  No salió en el primer intento (a veces npm tarda unos minutos en tener la versión nueva). Pruebo de nuevo en 15 segundos…\n")));
+  working = false;
+  if (ok) {
+    line(green("\n  ✔ Listo. Abriendo KiaShell de nuevo con la versión nueva…\n"));
+    await relaunch();
   }
   line(red("\n  No se pudo actualizar."));
   line("  Probá de nuevo en unos minutos con /actualizar, o en otra terminal:  npm install -g kiashell@latest");
@@ -666,10 +718,7 @@ async function main(): Promise<void> {
   start();
   header();
   const latest = await update;
-  if (latest) {
-    line(yellow(`  ✨ Hay una versión nueva de KiaShell: ${latest} (tenés la ${currentVersion()}).`));
-    line(`     Escribí ${cyan("/actualizar")} para instalarla.\n`);
-  }
+  if (latest) await requireUpdate(latest);
   while (true) {
     const input = (await ask(bold(orange("vos › ")))).trim();
     if (!input) continue;

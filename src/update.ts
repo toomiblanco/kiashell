@@ -98,7 +98,8 @@ export async function runUpdate(onRetry?: () => void): Promise<boolean> {
 function npmInstall(): Promise<boolean> {
   return new Promise((resolve) => {
     // --prefer-online: que npm no use su copia guardada de la lista de versiones (puede estar vieja).
-    const child = spawn("npm install -g kiashell@latest --prefer-online", { shell: true, stdio: "inherit" });
+    // Sin teclado: npm no lo necesita, y compartirlo con KiaShell lo demoraba minutos.
+    const child = spawn("npm install -g kiashell@latest --prefer-online", { shell: true, stdio: ["ignore", "inherit", "inherit"] });
     child.on("error", () => resolve(false));
     child.on("close", (code) => {
       if (code === 0) {
