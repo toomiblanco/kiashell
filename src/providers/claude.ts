@@ -251,7 +251,8 @@ export function buildCard(tool: string, input: Record<string, any>, root: string
     };
     if (tool === "Write") {
       const content = String(input.content ?? "");
-      card.items.push(`Contenido: ${describeFile(abs)}, ${content.split("\n").length} líneas.`);
+      const lines = content.split("\n").length;
+      card.items.push(`Contenido: ${describeFile(abs)}, ${lines} ${lines === 1 ? "línea" : "líneas"}.`);
       card.technical = content.slice(0, 4000);
     }
     else if (tool === "Edit") card.technical = `Antes:\n${String(input.old_string ?? "").slice(0, 1500)}\n\nDespués:\n${String(input.new_string ?? "").slice(0, 1500)}`;

@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { Writable } from "node:stream";
 import { loadConfig, logRequest, saveConfig, suggestedFolders, type Config, type ProviderId } from "./config.ts";
 import { ClaudeProvider } from "./providers/claude.ts";
 import { CodexProvider } from "./providers/codex.ts";
@@ -19,7 +20,7 @@ const orange = c("38;5;173"), green = c("32"), yellow = c("33"), red = c("31"), 
 
 /** Si la última línea impresa es una actividad en curso ("⋯ …"), se puede reescribir. */
 let activityOnLastLine = false;
-const out = (s = ""): void => { activityOnLastLine = false; process.stdout.write(s); };
+const out = (s = ""): void => { clearSpinner(); activityOnLastLine = false; process.stdout.write(s); };
 const line = (s = ""): void => out(s + "\n");
 
 /** Markdown mínimo para la terminal. */
@@ -84,12 +85,80 @@ let ws: Workspace;
 let provider: Provider;
 let working = false;
 
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: tty });
+/** Mientras la IA trabaja (y no hay una pregunta abierta), lo que se teclea no se muestra ni cuenta. */
+const busy = (): boolean => tty && working && !waiting;
+
+// readline escribe en este "espejo" de la pantalla, que se calla mientras KiaShell está ocupado.
+const rlOutput = new Writable({
+  write(chunk, _enc, cb) {
+    if (!busy()) process.stdout.write(chunk);
+    cb();
+  },
+});
+Object.defineProperty(rlOutput, "columns", { get: () => process.stdout.columns });
+Object.defineProperty(rlOutput, "rows", { get: () => process.stdout.rows });
+(rlOutput as unknown as { isTTY: boolean }).isTTY = tty;
+process.stdout.on("resize", () => rlOutput.emit("resize"));
+
+const rl = readline.createInterface({ input: process.stdin, output: rlOutput, terminal: tty, prompt: "" });
 let currentAsk: AbortController | undefined;
-// Las líneas se encolan: así no se pierde nada si alguien escribe (o pega) antes de la pregunta.
+// Sin terminal (texto pegado o pruebas), las líneas se encolan para no perder nada.
+// En la terminal, lo escrito mientras trabajo se descarta: nunca puede contestar una tarjeta de permiso sin verla.
 const queued: string[] = [];
 let waiting: ((line: string) => void) | undefined;
-rl.on("line", (l) => (waiting ? waiting(l) : queued.push(l)));
+rl.on("line", (l) => {
+  if (waiting) waiting(l);
+  else if (busy()) spinner.hint();
+  else queued.push(l);
+});
+if (tty) process.stdin.on("keypress", (_s, key: { ctrl?: boolean; name?: string } | undefined) => {
+  if (busy() && !(key?.ctrl && key.name === "c")) spinner.hint();
+});
+
+// ---------------------------------------------------------------- indicador de trabajo
+
+const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+let spinnerShown = false;
+
+function clearSpinner(): void {
+  if (spinnerShown) process.stdout.write("\r\x1b[2K");
+  spinnerShown = false;
+}
+
+const spinner = {
+  timer: undefined as NodeJS.Timeout | undefined,
+  startedAt: 0,
+  frame: 0,
+  label: "Pensando",
+  hintUntil: 0,
+  start() {
+    if (!tty) return;
+    this.startedAt = Date.now();
+    this.label = "Pensando";
+    this.timer = setInterval(() => this.draw(), 100);
+  },
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    clearSpinner();
+  },
+  /** Alguien tecleó mientras trabajo: le explico por qué no aparece. */
+  hint() {
+    this.hintUntil = Date.now() + 4000;
+    this.draw();
+  },
+  draw() {
+    if (!this.timer || !busy()) return;
+    const secs = Math.round((Date.now() - this.startedAt) / 1000);
+    const time = secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`;
+    const tail = Date.now() < this.hintUntil
+      ? yellow("✋ Todavía estoy trabajando: esperá a que termine, o apretá Ctrl+C para frenarme.")
+      : dim(`${time} · Ctrl+C para frenar`);
+    const text = `${orange(FRAMES[this.frame++ % FRAMES.length])} ${this.label}… ${tail}`;
+    process.stdout.write("\r\x1b[2K" + text);
+    spinnerShown = true;
+  },
+};
 rl.on("close", () => { if (!working) process.exit(0); });
 
 /** Pregunta algo; si se frena con Ctrl+C mientras espera, devuelve "". */
@@ -98,6 +167,11 @@ function ask(q: string): Promise<string> {
     const l = queued.shift()!;
     if (!tty) line(q + l);
     return Promise.resolve(l);
+  }
+  if (tty && rl.line) {
+    // Borra lo que se haya tecleado mientras trabajaba (no se vio), para empezar limpio.
+    rl.write(null, { ctrl: true, name: "e" });
+    rl.write(null, { ctrl: true, name: "u" });
   }
   out(q);
   return new Promise((resolve) => {
@@ -113,17 +187,21 @@ function ask(q: string): Promise<string> {
 
 const ui: UI = {
   thinking(text) {
+    spinner.label = "Pensando";
     line(dim(italic(`💭 ${text.replace(/\s+/g, " ").trim().slice(0, 400)}`)));
   },
   say(text) {
     out(md(text.endsWith("\n") ? text : text + "\n"));
   },
   activity(text) {
+    spinner.label = text;
     line(dim(`   ⋯ ${text}…`));
     activityOnLastLine = tty;
   },
   activityDone(ok, text) {
     // Si nada se imprimió en el medio, reemplazamos "⋯ haciendo…" por el resultado.
+    spinner.label = "Pensando";
+    clearSpinner();
     if (activityOnLastLine) process.stdout.write("\x1b[1A\x1b[2K");
     line(ok ? green(`   ✔ ${text}`) : red(`   ✖ ${text}`));
   },
@@ -141,7 +219,7 @@ async function askApproval(card: ApprovalCard, allowRemember: boolean): Promise<
   const bar = color("│");
   // Un comando corto se muestra; el contenido de archivos y lo largo, solo si la persona lo pide.
   const techLines = card.technical?.split("\n") ?? [];
-  const showTechInline = techLines.length > 0 && techLines.length <= 2 && !card.noChanges;
+  const showTechInline = techLines.length === 1 && techLines[0].length <= 90 && !card.noChanges;
   const undoText = card.noChanges ? green("✔ no cambia nada") : card.undoable ? "↩️  se puede deshacer" : red("⛔ no se puede deshacer");
   line();
   line(color("┌─ ¿Te parece bien? ") + dim("─".repeat(30)));
@@ -376,6 +454,7 @@ async function handle(input: string): Promise<boolean> {
     logRequest({ at: new Date().toISOString(), provider: provider.id, workspace: ws.root, text });
     working = true;
     line();
+    spinner.start();
     try {
       // Si cambió algo entre mensajes (por ejemplo, el gusto), se lo contamos a la IA junto con el pedido.
       const message = pendingNotes.length ? `[Aviso de KiaShell: ${pendingNotes.splice(0).join(" ")}]\n\n${text}` : text;
@@ -383,6 +462,7 @@ async function handle(input: string): Promise<boolean> {
     } catch (err) {
       ui.error((err as Error).message);
     } finally {
+      spinner.stop();
       working = false;
     }
     line();
