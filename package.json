@@ -1,6 +1,6 @@
 {
   "name": "kiashell",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Una terminal amable encima de Claude Code, Codex y Gemini para personas que no programan.",
   "scripts": {
     "start": "node src/cli.ts",
