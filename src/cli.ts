@@ -16,7 +16,9 @@ const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s
 const bold = c("1"), dim = c("2"), italic = c("3");
 const orange = c("38;5;173"), green = c("32"), yellow = c("33"), red = c("31"), cyan = c("36");
 
-const out = (s = ""): void => { process.stdout.write(s); };
+/** Si la última línea impresa es una actividad en curso ("⋯ …"), se puede reescribir. */
+let activityOnLastLine = false;
+const out = (s = ""): void => { activityOnLastLine = false; process.stdout.write(s); };
 const line = (s = ""): void => out(s + "\n");
 
 /** Markdown mínimo para la terminal. */
@@ -58,6 +60,10 @@ const IDEAS: [string, string[]][] = [
   ["🛠️  Crear cosas", [
     "Quiero una página web simple para mi emprendimiento. Preguntame lo necesario y después creala.",
     "Creame una lista de tareas que pueda abrir en el navegador y que recuerde lo que anoto.",
+  ]],
+  ["🎨 Con tu estilo", [
+    "Quiero un logo y una paleta de colores para mi emprendimiento. Antes preguntame qué estilo me gusta.",
+    "Revisá este texto y sacale todo lo que suene genérico o a escrito por una IA.",
   ]],
   ["⚙️  Automatizar", [
     "Todas las semanas ordeno a mano la carpeta Descargas. ¿Se puede automatizar?",
@@ -113,8 +119,11 @@ const ui: UI = {
   },
   activity(text) {
     line(dim(`   ⋯ ${text}…`));
+    activityOnLastLine = tty;
   },
   activityDone(ok, text) {
+    // Si nada se imprimió en el medio, reemplazamos "⋯ haciendo…" por el resultado.
+    if (activityOnLastLine) process.stdout.write("\x1b[1A\x1b[2K");
     line(ok ? green(`   ✔ ${text}`) : red(`   ✖ ${text}`));
   },
   notice(text) {
@@ -129,31 +138,40 @@ const ui: UI = {
 async function askApproval(card: ApprovalCard, allowRemember: boolean): Promise<ApprovalAnswer> {
   const color = card.risk === "alto" ? red : card.risk === "medio" ? yellow : green;
   const bar = color("│");
+  // Un comando corto se muestra; el contenido de archivos y lo largo, solo si la persona lo pide.
+  const techLines = card.technical?.split("\n") ?? [];
+  const showTechInline = techLines.length > 0 && techLines.length <= 2 && !card.noChanges;
+  const undoText = card.noChanges ? green("✔ no cambia nada") : card.undoable ? "↩️  se puede deshacer" : red("⛔ no se puede deshacer");
   line();
   line(color("┌─ ¿Te parece bien? ") + dim("─".repeat(30)));
   line(`${bar} ${bold(card.title)}`);
   line(`${bar} ${card.why}`);
-  line(`${bar} ${color(`Riesgo ${card.risk}`)} · ${card.undoable ? "↩️  se puede deshacer" : red("⛔ no se puede deshacer")}`);
+  line(`${bar} ${color(`Riesgo ${card.risk}`)} · ${undoText}`);
   for (const item of card.items) line(`${bar}   ${item}`);
-  if (card.technical) {
-    const lines = card.technical.split("\n");
-    line(`${bar} ${dim("Detalle técnico:")}`);
-    for (const l of lines.slice(0, 12)) line(`${bar}   ${cyan(l)}`);
-    if (lines.length > 12) line(`${bar}   ${dim(`… (${lines.length - 12} líneas más)`)}`);
-  }
+  if (showTechInline) for (const l of techLines) line(`${bar}   ${cyan(l)}`);
   line(color("└") + dim("─".repeat(48)));
-  line(`[${bold("s")}]í  [${bold("n")}]o  ${allowRemember ? `[${bold("t")}]odo lo simple sin preguntar  ` : ""}${dim("(o escribí qué preferís)")}`);
+  const canDetail = techLines.length > 0 && !showTechInline;
+  const options = () => line(`[${bold("s")}]í  [${bold("n")}]o  ${allowRemember ? `[${bold("t")}]odo lo simple sin preguntar  ` : ""}${canDetail ? `[${bold("d")}]etalle técnico  ` : ""}${dim("(o escribí qué preferís)")}`);
+  options();
 
-  const raw = (await ask(orange("› "))).trim();
-  const a = raw.toLowerCase();
-  if (["s", "si", "sí", "dale", "ok", "y", "yes"].includes(a)) return { approved: true };
-  if (allowRemember && ["t", "todo"].includes(a)) {
-    line(dim("   Listo: en esta charla no te pregunto más por cambios simples de este tipo."));
-    return { approved: true, rememberLowRisk: true };
+  while (true) {
+    const raw = (await ask(orange("› "))).trim();
+    const a = raw.toLowerCase();
+    if (canDetail && ["d", "detalle"].includes(a)) {
+      for (const l of techLines.slice(0, 60)) line(`   ${cyan(l)}`);
+      if (techLines.length > 60) line(dim(`   … (${techLines.length - 60} líneas más)`));
+      options();
+      continue;
+    }
+    if (["s", "si", "sí", "dale", "ok", "y", "yes"].includes(a)) return { approved: true };
+    if (allowRemember && ["t", "todo"].includes(a)) {
+      line(dim("   Hecho: en esta charla no te pregunto más por cambios simples de este tipo."));
+      return { approved: true, rememberLowRisk: true };
+    }
+    if (["n", "no", ""].includes(a)) return { approved: false };
+    // Otra cosa = "no, pero..." con comentario, para que la IA ajuste el plan.
+    return { approved: false, comment: raw };
   }
-  if (["n", "no", ""].includes(a)) return { approved: false };
-  // Otra cosa = "no, pero..." con comentario, para que la IA ajuste el plan.
-  return { approved: false, comment: raw };
 }
 
 // ---------------------------------------------------------------- comandos
@@ -181,6 +199,7 @@ function help(): void {
     ["/carpeta", "cambiar la carpeta donde trabajo"],
     ["/historial", "los cambios de archivos que se pueden deshacer"],
     ["/deshacer", "deshace el último cambio de archivos"],
+    ["/gusto", "tus preferencias de estilo (ej: /gusto sin emojis, colores tierra)"],
     ["/aprender", "prender o apagar el modo aprender"],
     ["/nueva", "empezar una charla nueva"],
     ["/salir", "cerrar KiaShell"],
@@ -261,10 +280,52 @@ async function chooseFolder(): Promise<void> {
   line(green(`  ✔ Ahora trabajo en ${ws.root} (charla nueva).\n`));
 }
 
+/** Avisos para la IA que viajan con el próximo mensaje. */
+const pendingNotes: string[] = [];
+
+/** /gusto: ver, agregar, quitar o borrar preferencias de estilo. */
+function tasteCommand(arg: string): void {
+  line();
+  const lower = arg.toLowerCase();
+  if (!arg) {
+    if (!config.taste.length) {
+      line("  Todavía no guardaste preferencias de gusto.");
+    } else {
+      line(`  ${bold("Tu gusto")} ${dim("(se aplica en todo lo que hago)")}:`);
+      config.taste.forEach((t, i) => line(`   ${cyan(String(i + 1))}. ${t}`));
+    }
+    line(dim("\n  Agregar:  /gusto sin emojis, colores tierra, tono formal"));
+    line(dim("  Quitar:   /gusto quitar 2        Borrar todo:  /gusto borrar\n"));
+    return;
+  }
+  const remove = lower.match(/^(quitar|sacar)\s+(\d+)$/);
+  if (remove) {
+    const [removed] = config.taste.splice(Number(remove[2]) - 1, 1);
+    if (!removed) return line(red("  Ese número no está en la lista.\n"));
+    saveConfig(config);
+    pendingNotes.push(`la persona ya no quiere esta preferencia de gusto: "${removed}".`);
+    return line(green(`  ✔ Saqué: ${removed}\n`));
+  }
+  if (lower === "borrar") {
+    config.taste = [];
+    saveConfig(config);
+    pendingNotes.push("la persona borró todas sus preferencias de gusto.");
+    return line(green("  ✔ Borré todas tus preferencias de gusto.\n"));
+  }
+  config.taste.push(arg);
+  saveConfig(config);
+  pendingNotes.push(`la persona guardó una nueva preferencia de gusto, respetala de ahora en más: "${arg}".`);
+  line(green(`  ✔ Guardado. De ahora en más tengo en cuenta: ${arg}\n`));
+}
+
 // ---------------------------------------------------------------- loop principal
 
 async function handle(input: string): Promise<boolean> {
   const cmd = input.toLowerCase();
+  if (cmd === "/gusto" || cmd.startsWith("/gusto ")) {
+    tasteCommand(input.slice(6).trim());
+    return true;
+  }
   if (["/salir", "/exit", "/quit", "salir"].includes(cmd)) return false;
   if (cmd === "/ayuda" || cmd === "/help" || cmd === "?") help();
   else if (cmd === "/ideas") ideas();
@@ -295,7 +356,9 @@ async function handle(input: string): Promise<boolean> {
     working = true;
     line();
     try {
-      await provider.send(text, { ws, learnMode: config.learnMode, ui });
+      // Si cambió algo entre mensajes (por ejemplo, el gusto), se lo contamos a la IA junto con el pedido.
+      const message = pendingNotes.length ? `[Aviso de KiaShell: ${pendingNotes.splice(0).join(" ")}]\n\n${text}` : text;
+      await provider.send(message, { ws, learnMode: config.learnMode, taste: config.taste, ui });
     } catch (err) {
       ui.error((err as Error).message);
     } finally {

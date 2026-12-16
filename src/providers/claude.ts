@@ -40,7 +40,7 @@ export class ClaudeProvider implements Provider {
     const bridge = await this.startBridge();
     try {
       const promptFile = path.join(tmp, "instrucciones.md");
-      fs.writeFileSync(promptFile, kiashellInstructions("claude", ctx.ws.root, ctx.learnMode));
+      fs.writeFileSync(promptFile, kiashellInstructions({ provider: "claude", workspace: ctx.ws.root, learnMode: ctx.learnMode, taste: ctx.taste }));
       const mcpFile = path.join(tmp, "mcp.json");
       fs.writeFileSync(mcpFile, JSON.stringify({
         mcpServers: {
@@ -82,6 +82,7 @@ export class ClaudeProvider implements Provider {
   }
 
   private sawResult = false;
+  private loginWarned = false;
 
   private onEvent(ev: any, labels: Map<string, string>): void {
     const ui = this.ctx!.ui;
@@ -90,7 +91,10 @@ export class ClaudeProvider implements Provider {
     if (ev.type === "assistant") {
       for (const block of ev.message?.content ?? []) {
         if (block.type === "thinking" && block.thinking) ui.thinking(block.thinking);
-        else if (block.type === "text" && block.text?.trim()) ui.say(block.text);
+        else if (block.type === "text" && block.text?.trim()) {
+          if (isLoginProblem(block.text)) { ui.error(LOGIN_HELP); this.loginWarned = true; }
+          else ui.say(block.text);
+        }
         else if (block.type === "tool_use") {
           const label = activityLabel(block.name, block.input ?? {}, this.ctx!.ws.root);
           if (label) {
@@ -108,7 +112,9 @@ export class ClaudeProvider implements Provider {
       }
     } else if (ev.type === "result") {
       this.sawResult = true;
-      if (ev.is_error && ev.subtype !== "success") ui.error(`Claude Code no pudo terminar: ${ev.result ?? ev.subtype}`);
+      if (isLoginProblem(String(ev.result ?? ""))) this.loginWarned || ui.error(LOGIN_HELP);
+      else if (ev.is_error && ev.subtype !== "success") ui.error(`Claude Code no pudo terminar: ${ev.result ?? ev.subtype}`);
+      this.loginWarned = false;
     }
   }
 
@@ -170,6 +176,12 @@ export class ClaudeProvider implements Provider {
 
 // ---------------------------------------------------------------- traducción a lenguaje simple
 
+const LOGIN_HELP = "Claude Code no tiene la sesión iniciada. Abrí otra terminal, escribí  claude  y seguí los pasos para entrar con tu cuenta. Después volvé acá y repetí el pedido.";
+
+function isLoginProblem(text: string): boolean {
+  return /not logged in|please run \/login|invalid api key|oauth token has expired/i.test(text);
+}
+
 function fileOf(tool: string, input: Record<string, any>): string | undefined {
   if (["Write", "Edit", "MultiEdit"].includes(tool)) return input.file_path;
   if (tool === "NotebookEdit") return input.notebook_path;
@@ -197,8 +209,29 @@ function activityLabel(tool: string, input: Record<string, any>, root: string): 
   }
 }
 
-const DANGER = /\b(rm|rmdir|del|erase|Remove-Item|rd|format|diskpart|reg\s+(add|delete)|Set-ExecutionPolicy|shutdown|Stop-Computer|curl|wget|Invoke-WebRequest|iwr|npm\s+i|pip\s+install|choco|winget|sudo)\b/i;
+const DANGER = /\.(exe|msi|bat|cmd|ps1|vbs)\b|\b(rm|rmdir|del|erase|Remove-Item|rd|format|diskpart|reg\s+(add|delete)|Set-ExecutionPolicy|shutdown|Stop-Computer|curl|wget|Invoke-WebRequest|iwr|npm\s+i|pip\s+install|choco|winget|sudo)\b/i;
 const CHANGES = /\b(mv|move|Move-Item|ren|rename|Rename-Item|cp|copy|Copy-Item|mkdir|md|New-Item|Set-Content|Out-File|Add-Content|>|schtasks|crontab)\b/i;
+
+/** Tipo de archivo en palabras simples, según la extensión. */
+function describeFile(p: string): string {
+  const ext = path.extname(p).toLowerCase();
+  const kinds: Record<string, string> = {
+    ".html": "página web", ".htm": "página web", ".css": "estilos de una página web", ".js": "programa para una página web",
+    ".md": "documento de texto", ".txt": "texto", ".csv": "planilla (CSV)", ".json": "datos (JSON)",
+    ".py": "programa en Python", ".ps1": "script de PowerShell", ".bat": "script de Windows", ".sh": "script",
+    ".svg": "imagen vectorial", ".xml": "datos (XML)", ".toml": "configuración", ".yaml": "configuración", ".yml": "configuración",
+  };
+  return kinds[ext] ?? (ext ? `archivo ${ext}` : "archivo");
+}
+
+/** Si el comando solo abre un archivo o carpeta (navegador, explorador…), devuelve qué abre. */
+function openTarget(cmd: string): string | undefined {
+  const m = cmd.trim().match(/^(?:Start-Process|Invoke-Item|ii|start(?:\s+"")?|explorer(?:\.exe)?|open|xdg-open)\s+("[^"]+"|'[^']+'|[^\s;&|<>]+)\s*$/i);
+  if (!m) return undefined;
+  const target = m[1].replace(/^["']|["']$/g, "");
+  // Solo archivos/carpetas (no programas ni URLs a sitios externos).
+  return /^https?:/i.test(target) || /\.(exe|bat|cmd|ps1|msi|vbs|js)$/i.test(target) ? undefined : target;
+}
 
 export function buildCard(tool: string, input: Record<string, any>, root: string, inside: (p: string) => boolean): ApprovalCard {
   const file = fileOf(tool, input);
@@ -209,24 +242,40 @@ export function buildCard(tool: string, input: Record<string, any>, root: string
     const isAutomation = /[\\/]\.(claude|codex|gemini)[\\/]/.test(abs);
     const card: ApprovalCard = {
       title: tool === "Write" ? (exists ? `Reemplazar el archivo ${short(file, root)}` : `Crear el archivo ${short(file, root)}`) : `Modificar el archivo ${short(file, root)}`,
-      why: isAutomation ? "Es parte de una automatización (skill, hook o configuración de la IA)." : "Es parte del plan que te expliqué.",
+      why: isAutomation ? "Es parte de una automatización (skill, hook o configuración de la IA)." : "Es un paso de lo que pediste.",
       risk: outside ? "alto" : exists ? "medio" : "bajo",
       undoable: !outside,
       items: [
         outside ? `⚠️ Está FUERA de tu carpeta de trabajo: ${abs}` : exists ? "Guardo una copia del original para poder deshacer." : "Es un archivo nuevo.",
       ],
     };
-    if (tool === "Write") card.technical = String(input.content ?? "").slice(0, 4000);
+    if (tool === "Write") {
+      const content = String(input.content ?? "");
+      card.items.push(`Contenido: ${describeFile(abs)}, ${content.split("\n").length} líneas.`);
+      card.technical = content.slice(0, 4000);
+    }
     else if (tool === "Edit") card.technical = `Antes:\n${String(input.old_string ?? "").slice(0, 1500)}\n\nDespués:\n${String(input.new_string ?? "").slice(0, 1500)}`;
     else card.technical = JSON.stringify(input, null, 2).slice(0, 4000);
     return card;
   }
   if (tool === "Bash" || tool === "PowerShell") {
     const cmd = String(input.command ?? "");
+    const opened = openTarget(cmd);
+    if (opened) {
+      return {
+        title: `Abrir ${short(opened, root)}`,
+        why: input.description || "Para que lo veas.",
+        risk: "bajo",
+        undoable: false,
+        noChanges: true,
+        items: ["Solo lo abre con el programa que corresponde (por ejemplo, el navegador)."],
+        technical: cmd,
+      };
+    }
     const risk = DANGER.test(cmd) ? "alto" : CHANGES.test(cmd) ? "medio" : "bajo";
     return {
       title: "Ejecutar un comando en la computadora",
-      why: input.description || "Es parte del plan que te expliqué.",
+      why: input.description || "Es un paso de lo que pediste.",
       risk,
       undoable: false,
       items: [risk === "alto" ? "⚠️ Este comando puede borrar cosas, instalar programas o conectarse a internet." : risk === "medio" ? "Este comando cambia archivos o carpetas." : "Este comando solo consulta o crea cosas nuevas."],

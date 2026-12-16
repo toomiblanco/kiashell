@@ -32,6 +32,7 @@ Después, en cualquier terminal: **`kiashell`**. Necesita al menos una IA instal
 | `/ia` | cambiar de IA |
 | `/carpeta` | cambiar la carpeta de trabajo |
 | `/historial`, `/deshacer` | ver y revertir cambios de archivos |
+| `/gusto` | tus preferencias de estilo (ej. `/gusto sin emojis, colores tierra`), que la IA respeta siempre |
 | `/aprender` | modo que explica cada concepto mientras trabaja |
 | `/nueva`, `/salir` | charla nueva / cerrar |
 
@@ -64,7 +65,7 @@ Después, en cualquier terminal: **`kiashell`**. Necesita al menos una IA instal
 2. `npm publish` (la primera vez, `npm login`). `prepublishOnly` chequea los tipos y compila solo.
 3. Los instaladores se sirven desde la rama `main` del repo: alcanza con hacer push.
 
-## Límites conocidos (v0.2)
+## Límites conocidos (v0.3)
 
 - Los comandos que ejecuta la IA (mover con PowerShell, etc.) no se pueden deshacer: por eso la tarjeta lo dice y marca el riesgo.
 - Con Antigravity las ediciones de archivos dentro de la carpeta no pasan por la tarjeta: dependen de la configuración de permisos de `agy` (los comandos sí).

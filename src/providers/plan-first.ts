@@ -41,7 +41,7 @@ export abstract class PlanFirstProvider implements Provider {
     for (let round = 0; round < 5 && !this.stopped; round++) {
       const prompt = this.started
         ? `${PLAN_PHASE_RULES}\n\n## Mensaje de la persona\n${message}`
-        : `${kiashellInstructions(this.id, ctx.ws.root, ctx.learnMode)}\n\n${PLAN_PHASE_RULES}\n\n## Pedido de la persona\n${message}`;
+        : `${kiashellInstructions({ provider: this.id, workspace: ctx.ws.root, learnMode: ctx.learnMode, taste: ctx.taste })}\n\n${PLAN_PHASE_RULES}\n\n## Pedido de la persona\n${message}`;
       if (!(await this.phase(prompt, "plan"))) return;
       if (!this.reply.includes(PLAN_MARKER) || this.stopped) return;
 

@@ -12,14 +12,17 @@ export interface Config {
   workspace: string;
   /** Si está activo, KiaShell explica los conceptos mientras trabaja. */
   learnMode: boolean;
+  /** Preferencias de gusto de la persona ("minimalista", "sin emojis"…), se aplican siempre. */
+  taste: string[];
 }
 
-export const KIASHELL_HOME = path.join(os.homedir(), ".kiashell");
+/** Dónde guarda KiaShell sus datos. KIASHELL_HOME permite usar otra carpeta (por ejemplo, para pruebas). */
+export const KIASHELL_HOME = process.env.KIASHELL_HOME || path.join(os.homedir(), ".kiashell");
 const CONFIG_FILE = path.join(KIASHELL_HOME, "config.json");
 const REQUESTS_FILE = path.join(KIASHELL_HOME, "pedidos.jsonl");
 
 export function defaultWorkspace(): string {
-  return path.join(os.homedir(), "KiaShell");
+  return process.env.KIASHELL_HOME ? path.join(KIASHELL_HOME, "carpeta") : path.join(os.homedir(), "KiaShell");
 }
 
 export function loadConfig(): Config {
@@ -33,6 +36,7 @@ export function loadConfig(): Config {
     provider: saved.provider,
     workspace: saved.workspace || defaultWorkspace(),
     learnMode: saved.learnMode ?? true,
+    taste: Array.isArray(saved.taste) ? saved.taste.filter((t) => typeof t === "string" && t.trim()) : [],
   };
   fs.mkdirSync(config.workspace, { recursive: true });
   return config;

@@ -14,6 +14,8 @@ export interface ApprovalCard {
   items: string[];
   technical?: string;
   undoable: boolean;
+  /** La acción no cambia nada (por ejemplo, abrir un archivo). */
+  noChanges?: boolean;
 }
 
 export interface ApprovalAnswer {
@@ -37,6 +39,8 @@ export interface UI {
 export interface TurnContext {
   ws: Workspace;
   learnMode: boolean;
+  /** Preferencias de gusto guardadas con /gusto. */
+  taste: string[];
   ui: UI;
 }
 
