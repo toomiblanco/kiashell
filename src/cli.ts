@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { Writable } from "node:stream";
+import { OPTIONS_END, OPTIONS_START } from "./coach.ts";
 import { loadConfig, logRequest, saveConfig, suggestedFolders, type Config, type ProviderId } from "./config.ts";
 import { ClaudeProvider } from "./providers/claude.ts";
 import { CodexProvider } from "./providers/codex.ts";
@@ -86,12 +87,14 @@ let provider: Provider;
 let working = false;
 
 /** Mientras la IA trabaja (y no hay una pregunta abierta), lo que se teclea no se muestra ni cuenta. */
-const busy = (): boolean => tty && working && !waiting;
+const busy = (): boolean => tty && working && !waiting && !selecting;
+/** Hay un menú con flechas abierto: las teclas son para el menú, no para escribir. */
+let selecting = false;
 
 // readline escribe en este "espejo" de la pantalla, que se calla mientras KiaShell está ocupado.
 const rlOutput = new Writable({
   write(chunk, _enc, cb) {
-    if (!busy()) process.stdout.write(chunk);
+    if (!busy() && !selecting) process.stdout.write(chunk);
     cb();
   },
 });
@@ -107,6 +110,7 @@ let currentAsk: AbortController | undefined;
 const queued: string[] = [];
 let waiting: ((line: string) => void) | undefined;
 rl.on("line", (l) => {
+  if (selecting) return;
   if (waiting) waiting(l);
   else if (busy()) spinner.hint();
   else queued.push(l);
@@ -114,6 +118,99 @@ rl.on("line", (l) => {
 if (tty) process.stdin.on("keypress", (_s, key: { ctrl?: boolean; name?: string } | undefined) => {
   if (busy() && !(key?.ctrl && key.name === "c")) spinner.hint();
 });
+
+// ---------------------------------------------------------------- menú con flechas
+
+interface ChoiceItem {
+  label: string;
+  hint?: string;
+  /** Al elegirla, se pide texto libre. */
+  write?: boolean;
+}
+type Choice = { index: number; text?: string } | undefined;
+
+/**
+ * Muestra opciones para elegir con ↑ ↓ y Enter (o con el número). Sin terminal, numeradas.
+ * Devuelve undefined si se cancela (Esc o Ctrl+C).
+ */
+async function choose(items: ChoiceItem[], initial = 0): Promise<Choice> {
+  if (!tty) {
+    items.forEach((it, i) => line(`   ${cyan(String(i + 1))}. ${it.label}${it.hint ? dim(`  ${it.hint}`) : ""}`));
+    const a = (await ask(orange("  › "))).trim();
+    if (!a) return undefined;
+    const i = Number(a) - 1;
+    if (Number.isInteger(i) && items[i]) {
+      if (items[i].write) {
+        const text = (await ask(orange("  ✎ "))).trim();
+        return text ? { index: i, text } : undefined;
+      }
+      return { index: i };
+    }
+    if (/^\d+$/.test(a)) {
+      line(red("  Esa opción no existe."));
+      return undefined;
+    }
+    return { index: -1, text: a };
+  }
+
+  let sel = Math.max(0, Math.min(initial, items.length - 1));
+  const footer = dim("   ↑ ↓ para moverte · Enter para elegir · Esc para cancelar");
+  const render = (first: boolean) => {
+    if (!first) process.stdout.write(`\x1b[${items.length + 1}A`);
+    items.forEach((it, i) => {
+      const num = dim(`${i + 1}.`);
+      const text = i === sel ? `${orange("❯")} ${num} ${bold(it.label)}` : `  ${num} ${it.label}`;
+      process.stdout.write(`\x1b[2K   ${text}${it.hint ? dim(`  ${it.hint}`) : ""}\n`);
+    });
+    process.stdout.write(`\x1b[2K${footer}\n`);
+  };
+
+  clearSpinner();
+  selecting = true;
+  process.stdout.write("\x1b[?25l"); // esconder el cursor
+  render(true);
+  const picked = await new Promise<number>((resolve) => {
+    const ac = new AbortController();
+    currentAsk = ac;
+    const finish = (i: number) => {
+      process.stdin.off("keypress", onKey);
+      currentAsk = undefined;
+      resolve(i);
+    };
+    ac.signal.addEventListener("abort", () => finish(-1));
+    const onKey = (str: string | undefined, key: { name?: string; ctrl?: boolean } | undefined) => {
+      const name = key?.name;
+      if (name === "up" || name === "k") sel = (sel - 1 + items.length) % items.length;
+      else if (name === "down" || name === "j" || name === "tab") sel = (sel + 1) % items.length;
+      else if (name === "return" || name === "enter") return finish(sel);
+      else if (name === "escape") return finish(-1);
+      else if (str && /^[1-9]$/.test(str) && Number(str) <= items.length) {
+        sel = Number(str) - 1;
+        render(false);
+        return finish(sel);
+      } else return;
+      render(false);
+    };
+    process.stdin.on("keypress", onKey);
+  });
+  // Lo que readline haya juntado (números, Enter) no cuenta como texto.
+  rl.write(null, { ctrl: true, name: "e" });
+  rl.write(null, { ctrl: true, name: "u" });
+  selecting = false;
+  process.stdout.write("\x1b[?25h");
+  // El menú se achica a una línea con lo elegido.
+  process.stdout.write(`\x1b[${items.length + 1}A\x1b[0J`);
+  if (picked < 0) {
+    line(dim("   (cancelado)"));
+    return undefined;
+  }
+  line(`   ${orange("›")} ${items[picked].label}`);
+  if (items[picked].write) {
+    const text = (await ask(orange("   ✎ "))).trim();
+    return text ? { index: picked, text } : undefined;
+  }
+  return { index: picked };
+}
 
 // ---------------------------------------------------------------- indicador de trabajo
 
@@ -185,13 +282,31 @@ function ask(q: string): Promise<string> {
 
 // ---------------------------------------------------------------- pantalla
 
+/** Opciones que la IA propuso en su última respuesta (bloque OPTIONS_START…OPTIONS_END). */
+let aiOptions: string[] = [];
+let capturingOptions = false;
+
 const ui: UI = {
   thinking(text) {
     spinner.label = "Pensando";
     line(dim(italic(`💭 ${text.replace(/\s+/g, " ").trim().slice(0, 400)}`)));
   },
   say(text) {
-    out(md(text.endsWith("\n") ? text : text + "\n"));
+    // Las opciones que marca la IA no se imprimen: se guardan para mostrarlas como menú al final.
+    const shown: string[] = [];
+    for (const l of text.split("\n")) {
+      const t = l.trim();
+      if (t === OPTIONS_START) { capturingOptions = true; aiOptions = []; continue; }
+      if (t === OPTIONS_END) { capturingOptions = false; continue; }
+      if (capturingOptions) {
+        const opt = t.replace(/^([-*•]|\d+[.)])\s*/, "").trim();
+        if (opt) aiOptions.push(opt);
+        continue;
+      }
+      shown.push(l);
+    }
+    const visible = shown.join("\n");
+    if (visible.trim()) out(md(visible.endsWith("\n") ? visible : visible + "\n"));
   },
   activity(text) {
     spinner.label = text;
@@ -230,6 +345,7 @@ async function askApproval(card: ApprovalCard, allowRemember: boolean): Promise<
   if (showTechInline) for (const l of techLines) line(`${bar}   ${cyan(l)}`);
   line(color("└") + dim("─".repeat(48)));
   const canDetail = techLines.length > 0 && !showTechInline;
+  if (tty) return approvalMenu(card, allowRemember, canDetail ? techLines : []);
   const options = () => line(`[${bold("s")}]í  [${bold("n")}]o  ${allowRemember ? `[${bold("t")}]odo lo simple sin preguntar  ` : ""}${canDetail ? `[${bold("d")}]etalle técnico  ` : ""}${dim("(o escribí qué preferís)")}`);
   options();
 
@@ -251,6 +367,61 @@ async function askApproval(card: ApprovalCard, allowRemember: boolean): Promise<
     // Otra cosa = "no, pero..." con comentario, para que la IA ajuste el plan.
     return { approved: false, comment: raw };
   }
+}
+
+/** La tarjeta de permiso con flechas. */
+async function approvalMenu(card: ApprovalCard, allowRemember: boolean, techLines: string[]): Promise<ApprovalAnswer> {
+  type Action = "yes" | "no" | "all" | "detail" | "comment";
+  const items: (ChoiceItem & { action: Action })[] = [
+    { label: card.noChanges ? "Sí" : "Sí, hacelo", action: "yes" },
+    { label: "No", action: "no" },
+  ];
+  if (allowRemember) items.push({ label: "Sí, y no me preguntes más por cambios simples", hint: "(en esta charla)", action: "all" });
+  if (techLines.length) items.push({ label: "Ver el detalle técnico", action: "detail" });
+  items.push({ label: "Escribir otra cosa…", hint: "(por ejemplo, qué preferís que haga)", write: true, action: "comment" });
+  // Con riesgo alto arranca marcado en "No": un Enter apurado no aprueba nada peligroso.
+  const initial = card.risk === "alto" ? 1 : 0;
+
+  while (true) {
+    const choice = await choose(items, initial);
+    const action = choice ? items[choice.index]?.action : "no";
+    if (action === "detail") {
+      for (const l of techLines.slice(0, 60)) line(`   ${cyan(l)}`);
+      if (techLines.length > 60) line(dim(`   … (${techLines.length - 60} líneas más)`));
+      line();
+      continue;
+    }
+    if (action === "yes") return { approved: true };
+    if (action === "all") {
+      line(dim("   Hecho: en esta charla no te pregunto más por cambios simples de este tipo."));
+      return { approved: true, rememberLowRisk: true };
+    }
+    if (action === "comment" && choice?.text) return { approved: false, comment: choice.text };
+    return { approved: false };
+  }
+}
+
+let stoppedByUser = false;
+
+async function sendToAI(text: string): Promise<void> {
+  working = true;
+  stoppedByUser = false;
+  aiOptions = [];
+  capturingOptions = false;
+  line();
+  spinner.start();
+  try {
+    // Si cambió algo entre mensajes (por ejemplo, el gusto), se lo contamos a la IA junto con el pedido.
+    const message = pendingNotes.length ? `[Aviso de KiaShell: ${pendingNotes.splice(0).join(" ")}]\n\n${text}` : text;
+    await provider.send(message, { ws, learnMode: config.learnMode, taste: config.taste, ui });
+  } catch (err) {
+    ui.error((err as Error).message);
+  } finally {
+    spinner.stop();
+    working = false;
+    capturingOptions = false;
+  }
+  line();
 }
 
 // ---------------------------------------------------------------- comandos
@@ -329,10 +500,16 @@ async function chooseProvider(force: boolean): Promise<boolean> {
     return true;
   }
   line(`\n  ${bold("¿Con qué IA querés trabajar?")}`);
-  status.forEach((p, i) => line(`   ${cyan(String(i + 1))}. ${p.label} ${p.ok ? green("✔ instalada") : dim(`(no instalada: ${p.install})`)}${p.id === config.provider ? dim("  ← actual") : ""}`));
-  line(dim("   Claude Code te pide permiso en cada paso; Codex y Gemini primero te muestran un plan."));
-  const a = (await ask(orange("  › "))).trim();
-  const picked = status[Number(a) - 1];
+  line(dim("   Claude Code te pide permiso en cada paso; Codex y Gemini primero te muestran un plan.\n"));
+  const current = status.findIndex((p) => p.id === config.provider);
+  const choice = await choose(
+    status.map((p) => ({
+      label: p.label,
+      hint: (p.ok ? "✔ instalada" : `no instalada: ${p.install}`) + (p.id === config.provider ? "  ← actual" : ""),
+    })),
+    current >= 0 ? current : Math.max(0, status.findIndex((p) => p.ok)),
+  );
+  const picked = choice ? status[choice.index] : undefined;
   if (!picked) return Boolean(config.provider);
   if (!picked.ok) {
     line(red(`  ${picked.label} no está instalada. Se instala con: ${picked.install}`));
@@ -345,12 +522,14 @@ async function chooseProvider(force: boolean): Promise<boolean> {
 
 async function chooseFolder(): Promise<void> {
   const options = suggestedFolders();
-  line();
-  options.forEach((f, i) => line(`  ${cyan(String(i + 1))}. ${f.label} ${dim(f.path)}`));
-  line(dim("  O pegá la ruta de otra carpeta. Enter para dejar la actual."));
-  const a = (await ask(orange("  › "))).trim().replace(/^"|"$/g, "");
-  if (!a) return;
-  const picked = /^\d+$/.test(a) ? options[Number(a) - 1]?.path : path.resolve(a);
+  line(`\n  ${bold("¿En qué carpeta trabajo?")} ${dim(`(ahora: ${ws.root})`)}\n`);
+  const choice = await choose([
+    ...options.map((f) => ({ label: f.label, hint: f.path })),
+    { label: "Otra carpeta…", hint: "(pegá la ruta)", write: true },
+  ]);
+  if (!choice) return;
+  const typed = choice.text?.trim().replace(/^"|"$/g, "");
+  const picked = typed ? path.resolve(typed) : options[choice.index]?.path;
   if (!picked) return line(red("  Esa opción no existe."));
   fs.mkdirSync(picked, { recursive: true });
   config.workspace = picked;
@@ -452,20 +631,18 @@ async function handle(input: string): Promise<boolean> {
     const text = /^\d+$/.test(input) && IDEA_LIST[Number(input) - 1] ? IDEA_LIST[Number(input) - 1] : input;
     if (text !== input) line(dim(`  → ${text}`));
     logRequest({ at: new Date().toISOString(), provider: provider.id, workspace: ws.root, text });
-    working = true;
-    line();
-    spinner.start();
-    try {
-      // Si cambió algo entre mensajes (por ejemplo, el gusto), se lo contamos a la IA junto con el pedido.
-      const message = pendingNotes.length ? `[Aviso de KiaShell: ${pendingNotes.splice(0).join(" ")}]\n\n${text}` : text;
-      await provider.send(message, { ws, learnMode: config.learnMode, taste: config.taste, ui });
-    } catch (err) {
-      ui.error((err as Error).message);
-    } finally {
-      spinner.stop();
-      working = false;
+    let next: string | undefined = text;
+    while (next) {
+      await sendToAI(next);
+      next = undefined;
+      // Si la IA terminó con opciones, se eligen con las flechas y la elección va como respuesta.
+      const options = aiOptions.splice(0);
+      if (options.length >= 2 && !stoppedByUser) {
+        const choice = await choose([...options.map((label) => ({ label })), { label: "Escribir otra cosa…", write: true }]);
+        if (choice) next = choice.text ?? options[choice.index];
+        if (next) logRequest({ at: new Date().toISOString(), provider: provider.id, workspace: ws.root, text: next });
+      }
     }
-    line();
   }
   return true;
 }
@@ -473,6 +650,7 @@ async function handle(input: string): Promise<boolean> {
 rl.on("SIGINT", () => {
   if (working) {
     currentAsk?.abort();
+    stoppedByUser = true;
     provider.stop();
     line(yellow("\n   ■ Frenado. Podés seguir cuando quieras."));
   } else {

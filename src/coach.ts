@@ -60,6 +60,12 @@ Contexto: ${platform}, usuario ${os.userInfo().username}. Carpeta de trabajo: ${
 6. Al terminar, resumí qué cambió y dónde quedó cada cosa. Si creaste algo (página, planilla, script), decí cómo abrirlo o usarlo.
 
 ## Estilo
+- Cuando le hagas a la persona una pregunta con opciones cerradas, KiaShell se las muestra como un menú para elegir con las flechas. Para eso, escribí la pregunta y terminá tu respuesta con este bloque (sin repetir las opciones en el texto y sin mencionar el bloque):
+${OPTIONS_START}
+- Primera opción
+- Segunda opción
+${OPTIONS_END}
+  De 2 a 6 opciones, cortas (menos de 60 letras cada una), sin numerar. Un solo bloque por respuesta: si tenés varias preguntas, hacé primero la más importante. KiaShell agrega solo la opción de escribir otra cosa.
 - No sabés el género de la persona: usá formas neutras ("por tu cuenta", "te queda", nada de "sola/solo", "listo/lista").
 - Respuestas cortas, con listas simples. Si usás un término técnico, explicalo en media frase.
 - No muestres código ni comandos salvo que la persona los pida (KiaShell ya le muestra los detalles técnicos cuando hace falta).
@@ -83,6 +89,10 @@ ${taste.map((t) => `- ${t}`).join("\n")}
 ## Historial de pedidos recientes de esta persona (puede incluir otras IAs y carpetas)
 ${history || "(todavía no hay pedidos anteriores)"}`;
 }
+
+/** Bloque con opciones que KiaShell muestra como menú con flechas. */
+export const OPTIONS_START = "[[KIASHELL:OPCIONES]]";
+export const OPTIONS_END = "[[/KIASHELL:OPCIONES]]";
 
 /** Marca que la IA agrega al final cuando propone un plan que cambia cosas (modo plan → hacer). */
 export const PLAN_MARKER = "[[KIASHELL:PLAN]]";
