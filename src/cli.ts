@@ -1,0 +1,333 @@
+// KiaShell: una terminal amable encima de Claude Code, Codex y Gemini.
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { loadConfig, logRequest, saveConfig, suggestedFolders, type Config, type ProviderId } from "./config.ts";
+import { ClaudeProvider } from "./providers/claude.ts";
+import { CodexProvider } from "./providers/codex.ts";
+import { AntigravityProvider } from "./providers/antigravity.ts";
+import { isInstalled, type ApprovalAnswer, type ApprovalCard, type Provider, type UI } from "./providers/types.ts";
+import { Workspace } from "./workspace.ts";
+
+// ---------------------------------------------------------------- colores
+
+const tty = process.stdout.isTTY;
+const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
+const bold = c("1"), dim = c("2"), italic = c("3");
+const orange = c("38;5;173"), green = c("32"), yellow = c("33"), red = c("31"), cyan = c("36");
+
+const out = (s = ""): void => { process.stdout.write(s); };
+const line = (s = ""): void => out(s + "\n");
+
+/** Markdown mínimo para la terminal. */
+function md(s: string): string {
+  return s
+    .replace(/^#{1,4}\s+(.*)$/gm, (_, t) => bold(orange(t)))
+    .replace(/\*\*([^*]+)\*\*/g, (_, t) => bold(t))
+    .replace(/`([^`]+)`/g, (_, t) => cyan(t))
+    .replace(/^(\s*)[-*]\s+/gm, "$1• ");
+}
+
+// ---------------------------------------------------------------- IAs
+
+const PROVIDERS: { id: ProviderId; label: string; command: string; install: string }[] = [
+  { id: "claude", label: "Claude Code", command: "claude", install: "npm install -g @anthropic-ai/claude-code" },
+  { id: "codex", label: "Codex (OpenAI)", command: "codex", install: "npm install -g @openai/codex" },
+  { id: "gemini", label: "Gemini (Antigravity)", command: "agy", install: "instalá Antigravity desde https://antigravity.google" },
+];
+
+function makeProvider(id: ProviderId): Provider {
+  if (id === "codex") return new CodexProvider();
+  if (id === "gemini") return new AntigravityProvider();
+  return new ClaudeProvider();
+}
+
+// ---------------------------------------------------------------- ideas
+
+const IDEAS: [string, string[]][] = [
+  ["🗂️  Archivos y carpetas", [
+    "Ordená las fotos de esta carpeta en subcarpetas por año y mes. Antes mostrame cómo quedaría.",
+    "Mostrame qué archivos y carpetas ocupan más espacio y sugerime qué podría sacar.",
+    "Buscá archivos que parezcan duplicados y decime cuáles podría sacar del medio.",
+  ]],
+  ["📄 Documentos y planillas", [
+    "Buscá el PDF de esta carpeta y haceme un resumen con los puntos clave.",
+    "Tengo una planilla CSV desprolija: revisala y proponeme cómo limpiarla.",
+    "Juntá las planillas con el mismo formato en una sola.",
+  ]],
+  ["🛠️  Crear cosas", [
+    "Quiero una página web simple para mi emprendimiento. Preguntame lo necesario y después creala.",
+    "Creame una lista de tareas que pueda abrir en el navegador y que recuerde lo que anoto.",
+  ]],
+  ["⚙️  Automatizar", [
+    "Todas las semanas ordeno a mano la carpeta Descargas. ¿Se puede automatizar?",
+    "¿Qué es una skill, un hook y una tarea programada? Explicámelo con ejemplos de mi día a día.",
+  ]],
+  ["🎓 Aprender", [
+    "Explicame qué hay en esta carpeta y para qué sirve cada tipo de archivo.",
+    "¿Qué tipo de cosas podés hacer por mí en esta computadora?",
+  ]],
+];
+const IDEA_LIST = IDEAS.flatMap(([, items]) => items);
+
+// ---------------------------------------------------------------- estado
+
+let config: Config = loadConfig();
+let ws: Workspace;
+let provider: Provider;
+let working = false;
+
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: tty });
+let currentAsk: AbortController | undefined;
+// Las líneas se encolan: así no se pierde nada si alguien escribe (o pega) antes de la pregunta.
+const queued: string[] = [];
+let waiting: ((line: string) => void) | undefined;
+rl.on("line", (l) => (waiting ? waiting(l) : queued.push(l)));
+rl.on("close", () => { if (!working) process.exit(0); });
+
+/** Pregunta algo; si se frena con Ctrl+C mientras espera, devuelve "". */
+function ask(q: string): Promise<string> {
+  if (queued.length) {
+    const l = queued.shift()!;
+    if (!tty) line(q + l);
+    return Promise.resolve(l);
+  }
+  out(q);
+  return new Promise((resolve) => {
+    const ac = new AbortController();
+    currentAsk = ac;
+    const done = (l: string) => { waiting = undefined; currentAsk = undefined; resolve(l); };
+    waiting = done;
+    ac.signal.addEventListener("abort", () => done(""));
+  });
+}
+
+// ---------------------------------------------------------------- pantalla
+
+const ui: UI = {
+  thinking(text) {
+    line(dim(italic(`💭 ${text.replace(/\s+/g, " ").trim().slice(0, 400)}`)));
+  },
+  say(text) {
+    out(md(text.endsWith("\n") ? text : text + "\n"));
+  },
+  activity(text) {
+    line(dim(`   ⋯ ${text}…`));
+  },
+  activityDone(ok, text) {
+    line(ok ? green(`   ✔ ${text}`) : red(`   ✖ ${text}`));
+  },
+  notice(text) {
+    line(dim(`\n   ${text}`));
+  },
+  error(text) {
+    line(red(`\n😕 ${text}`));
+  },
+  approve: askApproval,
+};
+
+async function askApproval(card: ApprovalCard, allowRemember: boolean): Promise<ApprovalAnswer> {
+  const color = card.risk === "alto" ? red : card.risk === "medio" ? yellow : green;
+  const bar = color("│");
+  line();
+  line(color("┌─ ¿Te parece bien? ") + dim("─".repeat(30)));
+  line(`${bar} ${bold(card.title)}`);
+  line(`${bar} ${card.why}`);
+  line(`${bar} ${color(`Riesgo ${card.risk}`)} · ${card.undoable ? "↩️  se puede deshacer" : red("⛔ no se puede deshacer")}`);
+  for (const item of card.items) line(`${bar}   ${item}`);
+  if (card.technical) {
+    const lines = card.technical.split("\n");
+    line(`${bar} ${dim("Detalle técnico:")}`);
+    for (const l of lines.slice(0, 12)) line(`${bar}   ${cyan(l)}`);
+    if (lines.length > 12) line(`${bar}   ${dim(`… (${lines.length - 12} líneas más)`)}`);
+  }
+  line(color("└") + dim("─".repeat(48)));
+  line(`[${bold("s")}]í  [${bold("n")}]o  ${allowRemember ? `[${bold("t")}]odo lo simple sin preguntar  ` : ""}${dim("(o escribí qué preferís)")}`);
+
+  const raw = (await ask(orange("› "))).trim();
+  const a = raw.toLowerCase();
+  if (["s", "si", "sí", "dale", "ok", "y", "yes"].includes(a)) return { approved: true };
+  if (allowRemember && ["t", "todo"].includes(a)) {
+    line(dim("   Listo: en esta charla no te pregunto más por cambios simples de este tipo."));
+    return { approved: true, rememberLowRisk: true };
+  }
+  if (["n", "no", ""].includes(a)) return { approved: false };
+  // Otra cosa = "no, pero..." con comentario, para que la IA ajuste el plan.
+  return { approved: false, comment: raw };
+}
+
+// ---------------------------------------------------------------- comandos
+
+function start(): void {
+  ws = new Workspace(config.workspace);
+  provider = makeProvider(config.provider!);
+}
+
+function header(): void {
+  line();
+  line(`  ${bold(orange("🐚 KiaShell"))}  ${dim("— tu compu, en tus palabras")}`);
+  line(`  ${dim("IA:")} ${provider.label}   ${dim("Carpeta:")} ${ws.root}   ${dim("Modo aprender:")} ${config.learnMode ? green("sí") : "no"}`);
+  line(`  ${dim(provider.controlNote)}`);
+  line();
+  line(`  Contame qué necesitás. Escribí ${cyan("/ideas")} para ver ejemplos o ${cyan("/ayuda")} para ver los comandos.`);
+  line();
+}
+
+function help(): void {
+  line();
+  const cmds: [string, string][] = [
+    ["/ideas", "ejemplos de cosas que puedo hacer (elegí uno con su número)"],
+    ["/ia", "elegir qué IA usar: Claude Code, Codex o Gemini"],
+    ["/carpeta", "cambiar la carpeta donde trabajo"],
+    ["/historial", "los cambios de archivos que se pueden deshacer"],
+    ["/deshacer", "deshace el último cambio de archivos"],
+    ["/aprender", "prender o apagar el modo aprender"],
+    ["/nueva", "empezar una charla nueva"],
+    ["/salir", "cerrar KiaShell"],
+  ];
+  for (const [cmd, desc] of cmds) line(`  ${cyan(cmd.padEnd(12))} ${desc}`);
+  line(dim("\n  Mientras trabajo, Ctrl+C me frena. Sin nada en curso, Ctrl+C cierra KiaShell."));
+  line();
+}
+
+function ideas(): void {
+  line();
+  let n = 1;
+  for (const [group, items] of IDEAS) {
+    line(`  ${bold(group)}`);
+    for (const item of items) line(`   ${cyan(String(n++).padStart(2))}. ${item}`);
+    line();
+  }
+  line(dim("  Escribí el número para usar una idea, o escribí la tuya.\n"));
+}
+
+function history(): void {
+  const entries = ws.readJournal().filter((e) => !e.undone).slice(-15).reverse();
+  line();
+  if (!entries.length) return line(dim("  Todavía no hay cambios para deshacer en esta carpeta.\n"));
+  for (const e of entries) {
+    const when = new Date(e.at).toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    line(`  ${dim(when)}  ${e.description}`);
+  }
+  line(dim("\n  /deshacer revierte el último.\n"));
+}
+
+/** Elige la IA. Devuelve false si no hay ninguna instalada. */
+async function chooseProvider(force: boolean): Promise<boolean> {
+  const status = PROVIDERS.map((p) => ({ ...p, ok: isInstalled(p.command) }));
+  const available = status.filter((p) => p.ok);
+  if (!available.length) {
+    line(red("\n  No encontré ninguna IA instalada."));
+    line("  KiaShell funciona encima de alguna de estas. Instalá una (necesitás Node.js) y volvé a abrir KiaShell:\n");
+    for (const p of status) line(`   • ${bold(p.label)}: ${cyan(p.install)}`);
+    line();
+    return false;
+  }
+  if (!force && config.provider && available.some((p) => p.id === config.provider)) return true;
+  if (!force && available.length === 1) {
+    config.provider = available[0].id;
+    saveConfig(config);
+    return true;
+  }
+  line(`\n  ${bold("¿Con qué IA querés trabajar?")}`);
+  status.forEach((p, i) => line(`   ${cyan(String(i + 1))}. ${p.label} ${p.ok ? green("✔ instalada") : dim(`(no instalada: ${p.install})`)}${p.id === config.provider ? dim("  ← actual") : ""}`));
+  line(dim("   Claude Code te pide permiso en cada paso; Codex y Gemini primero te muestran un plan."));
+  const a = (await ask(orange("  › "))).trim();
+  const picked = status[Number(a) - 1];
+  if (!picked) return Boolean(config.provider);
+  if (!picked.ok) {
+    line(red(`  ${picked.label} no está instalada. Se instala con: ${picked.install}`));
+    return Boolean(config.provider);
+  }
+  config.provider = picked.id;
+  saveConfig(config);
+  return true;
+}
+
+async function chooseFolder(): Promise<void> {
+  const options = suggestedFolders();
+  line();
+  options.forEach((f, i) => line(`  ${cyan(String(i + 1))}. ${f.label} ${dim(f.path)}`));
+  line(dim("  O pegá la ruta de otra carpeta. Enter para dejar la actual."));
+  const a = (await ask(orange("  › "))).trim().replace(/^"|"$/g, "");
+  if (!a) return;
+  const picked = /^\d+$/.test(a) ? options[Number(a) - 1]?.path : path.resolve(a);
+  if (!picked) return line(red("  Esa opción no existe."));
+  fs.mkdirSync(picked, { recursive: true });
+  config.workspace = picked;
+  saveConfig(config);
+  config = loadConfig();
+  start();
+  line(green(`  ✔ Ahora trabajo en ${ws.root} (charla nueva).\n`));
+}
+
+// ---------------------------------------------------------------- loop principal
+
+async function handle(input: string): Promise<boolean> {
+  const cmd = input.toLowerCase();
+  if (["/salir", "/exit", "/quit", "salir"].includes(cmd)) return false;
+  if (cmd === "/ayuda" || cmd === "/help" || cmd === "?") help();
+  else if (cmd === "/ideas") ideas();
+  else if (cmd === "/historial") history();
+  else if (cmd === "/carpeta") await chooseFolder();
+  else if (cmd === "/ia") {
+    const before = config.provider;
+    await chooseProvider(true);
+    if (config.provider !== before) {
+      start();
+      line(green(`  ✔ Ahora uso ${provider.label} (charla nueva). ${provider.controlNote}\n`));
+    }
+  } else if (cmd === "/nueva") { provider.reset(); line(green("  ✔ Charla nueva.\n")); }
+  else if (cmd === "/aprender") {
+    config.learnMode = !config.learnMode;
+    saveConfig(config);
+    provider.reset();
+    line(`  Modo aprender ${config.learnMode ? green("activado") : "desactivado"} (empieza una charla nueva).\n`);
+  } else if (cmd === "/deshacer") {
+    try { line(green(`  ↩️  Deshecho: ${ws.undo().description}\n`)); }
+    catch (err) { line(red(`  ${(err as Error).message}\n`)); }
+  } else if (cmd.startsWith("/")) {
+    line(red(`  No conozco ese comando. Probá /ayuda.\n`));
+  } else {
+    const text = /^\d+$/.test(input) && IDEA_LIST[Number(input) - 1] ? IDEA_LIST[Number(input) - 1] : input;
+    if (text !== input) line(dim(`  → ${text}`));
+    logRequest({ at: new Date().toISOString(), provider: provider.id, workspace: ws.root, text });
+    working = true;
+    line();
+    try {
+      await provider.send(text, { ws, learnMode: config.learnMode, ui });
+    } catch (err) {
+      ui.error((err as Error).message);
+    } finally {
+      working = false;
+    }
+    line();
+  }
+  return true;
+}
+
+rl.on("SIGINT", () => {
+  if (working) {
+    currentAsk?.abort();
+    provider.stop();
+    line(yellow("\n   ■ Frenado. Podés seguir cuando quieras."));
+  } else {
+    line(dim("\n  ¡Hasta luego! 👋"));
+    process.exit(0);
+  }
+});
+
+async function main(): Promise<void> {
+  if (!(await chooseProvider(false))) process.exit(1);
+  start();
+  header();
+  while (true) {
+    const input = (await ask(bold(orange("vos › ")))).trim();
+    if (!input) continue;
+    if (!(await handle(input))) break;
+  }
+  line(dim("  ¡Hasta luego! 👋"));
+  rl.close();
+}
+
+main();

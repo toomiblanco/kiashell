@@ -1,0 +1,38 @@
+{
+  "name": "kiashell",
+  "version": "0.2.0",
+  "description": "Una terminal amable encima de Claude Code, Codex y Gemini para personas que no programan.",
+  "scripts": {
+    "start": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "prepublishOnly": "npm run check && npm run build"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "kiashell": "bin/kiashell.js"
+  },
+  "keywords": [
+    "ai",
+    "cli",
+    "claude",
+    "codex",
+    "gemini",
+    "antigravity",
+    "no-code",
+    "asistente",
+    "terminal"
+  ],
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ]
+}
