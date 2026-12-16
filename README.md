@@ -34,6 +34,7 @@ Después, en cualquier terminal: **`kiashell`**. Necesita al menos una IA instal
 | `/historial`, `/deshacer` | ver y revertir cambios de archivos |
 | `/gusto` | tus preferencias de estilo (ej. `/gusto sin emojis, colores tierra`), que la IA respeta siempre |
 | `/aprender` | modo que explica cada concepto mientras trabaja |
+| `/actualizar` | instala la última versión (KiaShell avisa al entrar cuando hay una nueva) |
 | `/nueva`, `/salir` | charla nueva / cerrar |
 
 ## Cómo controla cada IA

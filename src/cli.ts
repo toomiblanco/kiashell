@@ -7,6 +7,7 @@ import { ClaudeProvider } from "./providers/claude.ts";
 import { CodexProvider } from "./providers/codex.ts";
 import { AntigravityProvider } from "./providers/antigravity.ts";
 import { isInstalled, type ApprovalAnswer, type ApprovalCard, type Provider, type UI } from "./providers/types.ts";
+import { checkForUpdate, currentVersion, installedFromNpm, runUpdate } from "./update.ts";
 import { Workspace } from "./workspace.ts";
 
 // ---------------------------------------------------------------- colores
@@ -201,6 +202,7 @@ function help(): void {
     ["/deshacer", "deshace el último cambio de archivos"],
     ["/gusto", "tus preferencias de estilo (ej: /gusto sin emojis, colores tierra)"],
     ["/aprender", "prender o apagar el modo aprender"],
+    ["/actualizar", "instalar la última versión de KiaShell"],
     ["/nueva", "empezar una charla nueva"],
     ["/salir", "cerrar KiaShell"],
   ];
@@ -280,6 +282,24 @@ async function chooseFolder(): Promise<void> {
   line(green(`  ✔ Ahora trabajo en ${ws.root} (charla nueva).\n`));
 }
 
+/** /actualizar: instala la última versión. Devuelve true si hay que cerrar KiaShell. */
+async function updateCommand(): Promise<boolean> {
+  line();
+  if (!installedFromNpm()) {
+    line("  Estás usando KiaShell desde el código fuente: para actualizarlo, bajá los cambios con git (git pull).\n");
+    return false;
+  }
+  line(`  Tenés la versión ${currentVersion()}. Busco e instalo la última…\n`);
+  if (await runUpdate()) {
+    line(green("\n  ✔ Listo. Cerrá KiaShell y volvé a abrirlo escribiendo  kiashell  para usar la versión nueva.\n"));
+    return true;
+  }
+  line(red("\n  No se pudo actualizar."));
+  line("  Probá abrir otra terminal y escribir:  npm install -g kiashell@latest");
+  line(dim("  Si dice que no tiene permiso, en Mac o Linux probá con sudo adelante.\n"));
+  return false;
+}
+
 /** Avisos para la IA que viajan con el próximo mensaje. */
 const pendingNotes: string[] = [];
 
@@ -322,6 +342,7 @@ function tasteCommand(arg: string): void {
 
 async function handle(input: string): Promise<boolean> {
   const cmd = input.toLowerCase();
+  if (cmd === "/actualizar") return !(await updateCommand());
   if (cmd === "/gusto" || cmd.startsWith("/gusto ")) {
     tasteCommand(input.slice(6).trim());
     return true;
@@ -381,9 +402,16 @@ rl.on("SIGINT", () => {
 });
 
 async function main(): Promise<void> {
+  // Se consulta en paralelo, mientras la persona elige la IA; nunca frena el arranque más de 1,5 s.
+  const update = installedFromNpm() ? checkForUpdate() : Promise.resolve(undefined);
   if (!(await chooseProvider(false))) process.exit(1);
   start();
   header();
+  const latest = await update;
+  if (latest) {
+    line(yellow(`  ✨ Hay una versión nueva de KiaShell: ${latest} (tenés la ${currentVersion()}).`));
+    line(`     Escribí ${cyan("/actualizar")} para instalarla.\n`);
+  }
   while (true) {
     const input = (await ask(bold(orange("vos › ")))).trim();
     if (!input) continue;
