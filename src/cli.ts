@@ -547,12 +547,12 @@ async function updateCommand(): Promise<boolean> {
     return false;
   }
   line(`  Tenés la versión ${currentVersion()}. Busco e instalo la última…\n`);
-  if (await runUpdate()) {
+  if (await runUpdate(() => line(yellow("\n  No salió en el primer intento (a veces npm tarda unos minutos en tener la versión nueva). Pruebo de nuevo en 15 segundos…\n")))) {
     line(green("\n  ✔ Listo. Cerrá KiaShell y volvé a abrirlo escribiendo  kiashell  para usar la versión nueva.\n"));
     return true;
   }
   line(red("\n  No se pudo actualizar."));
-  line("  Probá abrir otra terminal y escribir:  npm install -g kiashell@latest");
+  line("  Probá de nuevo en unos minutos con /actualizar, o en otra terminal:  npm install -g kiashell@latest");
   line(dim("  Si dice que no tiene permiso, en Mac o Linux probá con sudo adelante.\n"));
   return false;
 }
