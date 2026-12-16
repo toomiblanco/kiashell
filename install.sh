@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instalador de KiaShell para macOS y Linux.
-# Uso:  curl -fsSL <URL de este archivo> | bash
+# Uso:  curl -fsSL https://raw.githubusercontent.com/toomiblanco/kiashell/main/install.sh | bash
 set -euo pipefail
 
 say() { printf '  %s\n' "$1"; }

@@ -1,5 +1,5 @@
-﻿# Instalador de KiaShell para Windows.
-# Uso (en PowerShell):  irm <URL de este archivo> | iex
+# Instalador de KiaShell para Windows.
+# Uso (en PowerShell):  irm https://raw.githubusercontent.com/toomiblanco/kiashell/main/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 
 function Say($text, $color = "White") { Write-Host "  $text" -ForegroundColor $color }

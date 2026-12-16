@@ -33,6 +33,17 @@
   "files": [
     "bin",
     "dist",
-    "README.md"
-  ]
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "Tomas Blanco",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/toomiblanco/kiashell.git"
+  },
+  "homepage": "https://github.com/toomiblanco/kiashell#readme",
+  "bugs": {
+    "url": "https://github.com/toomiblanco/kiashell/issues"
+  }
 }

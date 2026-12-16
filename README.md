@@ -14,11 +14,11 @@ La persona escribe con sus palabras ("ordená las fotos por año", "resumime est
 
 **Windows** (en PowerShell):
 ```powershell
-irm https://<donde-publiques>/install.ps1 | iex
+irm https://raw.githubusercontent.com/toomiblanco/kiashell/main/install.ps1 | iex
 ```
 **macOS / Linux**:
 ```bash
-curl -fsSL https://<donde-publiques>/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/toomiblanco/kiashell/main/install.sh | bash
 ```
 El instalador pone Node.js si falta, instala KiaShell y avisa si no hay ninguna IA instalada.
 
@@ -62,7 +62,7 @@ Después, en cualquier terminal: **`kiashell`**. Necesita al menos una IA instal
 
 1. Subir la versión en `package.json` (`npm version patch`, `minor` o `major`).
 2. `npm publish` (la primera vez, `npm login`). `prepublishOnly` chequea los tipos y compila solo.
-3. Publicar `install.ps1` e `install.sh` en una URL fija (por ejemplo el repo en GitHub) y reemplazar `<donde-publiques>` acá arriba.
+3. Los instaladores se sirven desde la rama `main` del repo: alcanza con hacer push.
 
 ## Límites conocidos (v0.2)
 
